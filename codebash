@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# codebash - Fast, resilient terminal AI multiplexer for OpenRouter & Gemini
+# Codebash - Fast, resilient terminal AI multiplexer for OpenRouter & Gemini
 
 set -uo pipefail
 
@@ -109,7 +109,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
-            self.wfile.write(b"<h2>codebash authenticated!</h2><p>You can close this tab and return to your terminal.</p>")
+            self.wfile.write(b"<h2>Codebash authenticated!</h2><p>You can close this tab and return to your terminal.</p>")
         else:
             self.send_response(400)
             self.end_headers()
@@ -209,7 +209,7 @@ handle_key_command() {
 }
 
 auth_status() {
-  echo "${BOLD}codebash Authentication Status${RESET}"
+  echo "${BOLD}Codebash Authentication Status${RESET}"
   if [[ -n "${OPENROUTER_API_KEY:-}" ]]; then
     echo "  • ${BOLD}OpenRouter:${RESET} ${GREEN}✓ Ready${RESET} (${OPENROUTER_API_KEY:0:10}...)"
   else
@@ -314,14 +314,14 @@ show_banner() {
   clear
   echo -n "${CYAN}${BOLD}"
   if command -v figlet >/dev/null 2>&1; then
-    figlet -f slant "codebash" 2>/dev/null || figlet "codebash"
+    figlet -f slant "Codebash" 2>/dev/null || figlet "Codebash"
   else
     cat <<'ASCII'
-                  __     __               __  
-  _________  ____/ /__  / /_  ____ ______/ /_ 
- / ___/ __ \/ __  / _ \/ __ \/ __ `/ ___/ __ \
-/ /__/ /_/ / /_/ /  __/ /_/ / /_/ (__  ) / / /
-\___/\____/\__,_/\___/_.___/\__,_/____/_/ /_/ 
+   ______          __     __               __  
+  / ____/___  ____/ /__  / /_  ____ ______/ /_ 
+ / /   / __ \/ __  / _ \/ __ \/ __ `/ ___/ __ \
+/ /___/ /_/ / /_/ /  __/ /_/ / /_/ (__  ) / / /
+\____/\____/\__,_/\___/_.___/\__,_/____/_/ /_/ 
 ASCII
   fi
   echo -n "${RESET}"
@@ -471,7 +471,7 @@ stream_openrouter() {
       -H "Content-Type: application/json" \
       -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
       -H "HTTP-Referer: https://github.com/archee79/codebash" \
-      -H "X-Title: codebash" \
+      -H "X-Title: Codebash" \
       --data-binary @"$PAYLOAD_FILE" 2>"$ERR_FILE"
   )
 
