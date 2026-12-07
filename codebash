@@ -22,12 +22,14 @@ LAST_PICK_FILE="$CONFIG_DIR/last_model"
 STATE_DIR="$(mktemp -d /tmp/codebash_run.XXXXXX)"
 PAYLOAD_FILE="$STATE_DIR/payload.json"
 ERR_FILE="$STATE_DIR/curl.err"
+RC_FILE="$STATE_DIR/curl.rc"
 
 mkdir -p "$CONFIG_DIR"
 [[ -f "$KEYS_FILE" ]] && source "$KEYS_FILE"
 
 HIST_ROLES=()
 HIST_TEXTS=()
+MAX_HISTORY_TURNS=20
 SYSTEM_PROMPT="You are a senior software engineer working in a terminal. Be direct, accurate, and concise, and provide clean, runnable code."
 LAST_REPLY=""
 
@@ -39,7 +41,7 @@ trap cleanup EXIT INT TERM
 # --- Dependency Check ---
 for cmd in curl jq fzf; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "${RED}Missing required dependency:${RESET}$cmd"
+    echo "${RED}Missing required dependency:${RESET} $cmd"
     echo "Install curl, jq, and fzf first."
     exit 1
   fi
@@ -59,7 +61,29 @@ read -r -d '' MODELS <<'EOF' || true
 06|Gemini 4 Carbon|gemini|gemini-4-carbon|GEMINI_API_KEY|1M context reasoning & engineering via Google AI Studio
 EOF
 
-# --- Browser Helper ---
+# --- Helpers ---
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+copy_to_clipboard() {
+  local text="$1"
+  if command -v xclip >/dev/null 2>&1; then
+    printf '%s' "$text" | xclip -selection clipboard
+  elif command -v xsel >/dev/null 2>&1; then
+    printf '%s' "$text" | xsel --clipboard --input
+  elif command -v wl-copy >/dev/null 2>&1; then
+    printf '%s' "$text" | wl-copy
+  elif command -v pbcopy >/dev/null 2>&1; then
+    printf '%s' "$text" | pbcopy
+  else
+    return 1
+  fi
+}
+
 open_url() {
   local url="$1"
   if command -v xdg-open >/dev/null 2>&1; then
@@ -92,11 +116,11 @@ auth_login_openrouter() {
   fi
 
   echo "${CYAN}${BOLD}Opening browser to sign in with OpenRouter...${RESET}"
-  echo "${DIM}Approve access in your browser tab and return here.${RESET}"
+  echo "${DIM}Approve access in your browser tab and return here (timeout: 120s).${RESET}"
 
   local api_key
   api_key=$(python3 - <<'PY'
-import base64, hashlib, http.server, json, os, socketserver, urllib.parse, urllib.request, webbrowser
+import base64, hashlib, http.server, json, os, socketserver, sys, time, urllib.parse, urllib.request, webbrowser
 
 verifier = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode()
 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
@@ -119,12 +143,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+    httpd.timeout = 1.0
     port = httpd.server_address[1]
     cb = urllib.parse.quote(f"http://127.0.0.1:{port}", safe="")
     url = f"https://openrouter.ai/auth?callback_url={cb}&code_challenge={challenge}&code_challenge_method=S256"
     webbrowser.open(url)
-    while auth_code is None:
+    deadline = time.monotonic() + 120
+    while auth_code is None and time.monotonic() < deadline:
         httpd.handle_request()
+
+if not auth_code:
+    sys.exit(1)
 
 req = urllib.request.Request(
     "https://openrouter.ai/api/v1/auth/keys",
@@ -143,7 +172,7 @@ PY
     echo "${GREEN}✓ Logged in to OpenRouter! Credentials saved to $KEYS_FILE${RESET}"
     return 0
   else
-    echo "${RED}✗ Browser authentication failed or was cancelled.${RESET}"
+    echo "${RED}✗ Browser authentication failed, timed out, or was cancelled.${RESET}"
     return 1
   fi
 }
@@ -160,12 +189,13 @@ auth_login_gemini() {
   if open_url "$ai_studio_url"; then
     echo "${DIM}Opened ${ai_studio_url} in your browser.${RESET}"
   else
-    echo "${YELLOW}Open this URL in your browser:${RESET}$ai_studio_url"
+    echo "${YELLOW}Open this URL in your browser:${RESET} $ai_studio_url"
   fi
 
   local gemini_key
   read -r -s -p "Paste GEMINI_API_KEY (hidden, or Enter to cancel): " gemini_key
   echo ""
+  gemini_key=$(trim_ws "$gemini_key")
   if [[ -z "$gemini_key" ]]; then
     echo "${YELLOW}Gemini key setup cancelled.${RESET}"
     return 1
@@ -197,7 +227,7 @@ handle_key_command() {
       echo "  Enter) Cancel"
       local choice
       read -r -p "Select [1/2/Enter]: " choice
-      case "$choice" in
+      case "$(trim_ws "$choice")" in
         1) auth_login_openrouter ;;
         2) auth_login_gemini ;;
         *) echo "${DIM}No key changes made.${RESET}"; return 0 ;;
@@ -213,12 +243,12 @@ handle_key_command() {
 auth_status() {
   echo "${BOLD}codebash Authentication Status${RESET}"
   if [[ -n "${OPENROUTER_API_KEY:-}" ]]; then
-    echo "  • ${BOLD}OpenRouter:${RESET}${GREEN}✓ Ready${RESET} (${OPENROUTER_API_KEY:0:10}...)"
+    echo "  • ${BOLD}OpenRouter:${RESET} ${GREEN}✓ Ready${RESET} (${OPENROUTER_API_KEY:0:10}...)"
   else
     echo "  • ${BOLD}OpenRouter:${RESET} ${YELLOW}Not logged in${RESET} (run: codebash auth login openrouter)"
   fi
   if [[ -n "${GEMINI_API_KEY:-}" ]]; then
-    echo "  • ${BOLD}Google AI Studio (Gemini):${RESET}${GREEN}✓ Ready${RESET} (${GEMINI_API_KEY:0:8}...)"
+    echo "  • ${BOLD}Google AI Studio (Gemini):${RESET} ${GREEN}✓ Ready${RESET} (${GEMINI_API_KEY:0:8}...)"
   else
     echo "  • ${BOLD}Google AI Studio (Gemini):${RESET} ${YELLOW}Not set${RESET} (run: codebash auth login gemini)"
   fi
@@ -240,6 +270,7 @@ ensure_credentials() {
   if [[ "$provider" == "openrouter" ]]; then
     echo "${YELLOW}${model_name} requires OpenRouter login.${RESET}"
     read -r -p "Launch browser login now ('codebash auth login openrouter')? [Y/n]: " ans
+    ans=$(trim_ws "$ans")
     if [[ -z "$ans" || "$ans" =~ ^[Yy]$ ]]; then
       auth_login_openrouter && return 0
     fi
@@ -249,6 +280,7 @@ ensure_credentials() {
   if [[ "$provider" == "gemini" ]]; then
     echo "${YELLOW}${model_name} requires a Gemini API key from Google AI Studio.${RESET}"
     read -r -p "Open Google AI Studio and set up your Gemini key now? [Y/n]: " ans
+    ans=$(trim_ws "$ans")
     if [[ -z "$ans" || "$ans" =~ ^[Yy]$ ]]; then
       auth_login_gemini && return 0
     fi
@@ -262,13 +294,13 @@ ensure_credentials() {
 read_multiline_block() {
   local buffer=""
   local line=""
-  echo "${DIM}Paste or type your snippet. Enter '.' or '/end' on a new line to send, or '/cancel' to abort.${RESET}"
+  echo "${DIM}Paste or type your snippet. Enter '.' or '/end' on a new line to send, or '/cancel' to abort.${RESET}" >&2
   while IFS= read -r line; do
     if [[ "$line" == "." || "$line" == "/end" ]]; then
       break
     fi
-    if [[ "$line" == "/cancel" ]]; then
-      echo "${YELLOW}Multi-line input cancelled.${RESET}"
+    if [[ "$line" == "/cancel" || "$line" == "/quit" ]]; then
+      echo "${YELLOW}Multi-line input cancelled.${RESET}" >&2
       return 1
     fi
     if [[ -z "$buffer" ]]; then
@@ -287,13 +319,13 @@ attach_context_from_arg() {
   local arg="$1"
   if [[ "$arg" == "diff" || "$arg" == "--diff" ]]; then
     if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      echo "${RED}Not inside a git repository.${RESET}"
+      echo "${RED}Not inside a git repository.${RESET}" >&2
       return 1
     fi
     local diff_out
     diff_out=$(git diff HEAD 2>/dev/null || git diff)
     if [[ -z "$diff_out" ]]; then
-      echo "${YELLOW}No git diff changes found.${RESET}"
+      echo "${YELLOW}No git diff changes found.${RESET}" >&2
       return 1
     fi
     printf 'Attached git diff:\n```diff\n%s\n```' "$diff_out"
@@ -301,7 +333,7 @@ attach_context_from_arg() {
   fi
 
   if [[ -z "$arg" || ! -f "$arg" ]]; then
-    echo "${YELLOW}Usage:${RESET} /attach <path/to/file | diff>"
+    echo "${YELLOW}Usage:${RESET} /attach <path/to/file | diff>" >&2
     return 1
   fi
 
@@ -329,7 +361,7 @@ ASCII
   [[ -n "${GEMINI_API_KEY:-}" ]] && gm_stat="${GREEN}✓${RESET}"
 
   echo "  ${DIM}auth:${RESET} OPENROUTER [$or_stat]  GEMINI [$gm_stat]"
-  echo "  ${DIM}cmds:${RESET} ${BOLD}/switch${RESET}  ${BOLD}/key${RESET}  ${BOLD}/multi${RESET}  ${BOLD}/attach${RESET}  ${BOLD}/sys${RESET}  ${BOLD}/clear${RESET}  ${BOLD}/save${RESET}  ${BOLD}/quit${RESET}"
+  echo "  ${DIM}cmds:${RESET} ${BOLD}/switch${RESET}  ${BOLD}/key${RESET}  ${BOLD}/multi${RESET}  ${BOLD}/attach${RESET}  ${BOLD}/copy${RESET}  ${BOLD}/sys${RESET}  ${BOLD}/clear${RESET}  ${BOLD}/save${RESET}  ${BOLD}/quit${RESET}"
   echo ""
 }
 
@@ -343,10 +375,19 @@ render_reply() {
   fi
 }
 
+select_model_by_id() {
+  local target_id="$1"
+  local line
+  line=$(awk -F'|' -v id="$target_id" '$1 == id { print; exit }' <<< "$MODELS")
+  [[ -z "$line" ]] && return 1
+  IFS='|' read -r ACTIVE_ID ACTIVE_NAME ACTIVE_PROVIDER ACTIVE_MODEL ACTIVE_ENV ACTIVE_DESC <<< "$line"
+  return 0
+}
+
 # --- fzf Model Selector ---
 pick_model() {
   local last_id=""
-  [[ -f "$LAST_PICK_FILE" ]] && last_id="$(<"$LAST_PICK_FILE")"
+  [[ -f "$LAST_PICK_FILE" ]] && last_id=$(trim_ws "$(<"$LAST_PICK_FILE")")
 
   local preferred_rows=""
   local other_rows=""
@@ -386,15 +427,20 @@ pick_model() {
   picked_id=$(echo "$choice" | awk -F'│' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); print $1}')
   printf '%s\n' "$picked_id" > "$LAST_PICK_FILE"
 
-  local line
-  line=$(awk -F'|' -v id="$picked_id" '$1 == id { print; exit }' <<< "$MODELS")
-  IFS='|' read -r ACTIVE_ID ACTIVE_NAME ACTIVE_PROVIDER ACTIVE_MODEL ACTIVE_ENV ACTIVE_DESC <<< "$line"
-
+  select_model_by_id "$picked_id" || return 1
   ensure_credentials "$ACTIVE_ENV" "$ACTIVE_PROVIDER" "$ACTIVE_NAME" || return 1
   return 0
 }
 
 # --- In-Memory History & Payload Builder ---
+trim_history() {
+  local max_entries=$(( MAX_HISTORY_TURNS * 2 ))
+  while (( ${#HIST_ROLES[@]} > max_entries )); do
+    HIST_ROLES=("${HIST_ROLES[@]:2}")
+    HIST_TEXTS=("${HIST_TEXTS[@]:2}")
+  done
+}
+
 build_openrouter_payload() {
   local count="${#HIST_ROLES[@]}"
   local pairs=""
@@ -441,9 +487,11 @@ build_gemini_payload() {
 
 # --- Streaming API Adapters ---
 stream_openrouter() {
+  local quiet="${1:-0}"
   build_openrouter_payload
   local full_reply=""
   local line payload_part delta err
+  : > "$RC_FILE"
 
   while IFS= read -r line; do
     [[ "$line" == data:* ]] || continue
@@ -454,14 +502,16 @@ stream_openrouter() {
 
     err=$(printf '%s' "$payload_part" | jq -r '.error.message // empty' 2>/dev/null || true)
     if [[ -n "$err" ]]; then
-      printf "\n${RED}API_ERROR: %s${RESET}\n" "$err"
+      printf "\n${RED}API_ERROR: %s${RESET}\n" "$err" >&2
       return 1
     fi
 
     delta=$(printf '%s' "$payload_part" | jq -r '.choices[0].delta.content // empty' 2>/dev/null || true)
     if [[ -n "$delta" ]]; then
       full_reply+="$delta"
-      (( HAS_GLOW == 0 )) && printf '%s' "$delta"
+      if (( quiet == 0 && HAS_GLOW == 0 )); then
+        printf '%s' "$delta"
+      fi
     fi
   done < <(
     curl -sS -N --no-buffer --connect-timeout 8 --max-time 120 \
@@ -471,13 +521,15 @@ stream_openrouter() {
       -H "HTTP-Referer: https://github.com/archee79/codebash" \
       -H "X-Title: codebash" \
       --data-binary @"$PAYLOAD_FILE" 2>"$ERR_FILE"
+    printf '%s' "$?" > "$RC_FILE"
   )
 
-  local curl_rc=$?
+  local curl_rc=0
+  [[ -s "$RC_FILE" ]] && curl_rc=$(<"$RC_FILE")
   if (( curl_rc != 0 )); then
     local c_err
     c_err=$(<"$ERR_FILE")
-    printf "\n${RED}Network error: %s${RESET}\n" "${c_err:-curl exited with $curl_rc}"
+    printf "\n${RED}Network error: %s${RESET}\n" "${c_err:-curl exited with $curl_rc}" >&2
     return 1
   fi
 
@@ -487,10 +539,12 @@ stream_openrouter() {
 }
 
 stream_gemini() {
+  local quiet="${1:-0}"
   build_gemini_payload
   local url="https://generativelanguage.googleapis.com/v1beta/models/${ACTIVE_MODEL}:streamGenerateContent?alt=sse"
   local full_reply=""
   local line payload_part chunk err
+  : > "$RC_FILE"
 
   while IFS= read -r line; do
     [[ "$line" == data:* ]] || continue
@@ -500,14 +554,16 @@ stream_gemini() {
 
     err=$(printf '%s' "$payload_part" | jq -r '.error.message // empty' 2>/dev/null || true)
     if [[ -n "$err" ]]; then
-      printf "\n${RED}API_ERROR: %s${RESET}\n" "$err"
+      printf "\n${RED}API_ERROR: %s${RESET}\n" "$err" >&2
       return 1
     fi
 
     chunk=$(printf '%s' "$payload_part" | jq -r '[.candidates[0].content.parts[]? | .text // empty] | join("")' 2>/dev/null || true)
     if [[ -n "$chunk" ]]; then
       full_reply+="$chunk"
-      (( HAS_GLOW == 0 )) && printf '%s' "$chunk"
+      if (( quiet == 0 && HAS_GLOW == 0 )); then
+        printf '%s' "$chunk"
+      fi
     fi
   done < <(
     curl -sS -N --no-buffer --connect-timeout 8 --max-time 120 \
@@ -515,13 +571,15 @@ stream_gemini() {
       -H "Content-Type: application/json" \
       -H "x-goog-api-key: ${GEMINI_API_KEY}" \
       --data-binary @"$PAYLOAD_FILE" 2>"$ERR_FILE"
+    printf '%s' "$?" > "$RC_FILE"
   )
 
-  local curl_rc=$?
+  local curl_rc=0
+  [[ -s "$RC_FILE" ]] && curl_rc=$(<"$RC_FILE")
   if (( curl_rc != 0 )); then
     local c_err
     c_err=$(<"$ERR_FILE")
-    printf "\n${RED}Network error: %s${RESET}\n" "${c_err:-curl exited with $curl_rc}"
+    printf "\n${RED}Network error: %s${RESET}\n" "${c_err:-curl exited with $curl_rc}" >&2
     return 1
   fi
 
@@ -531,12 +589,13 @@ stream_gemini() {
 }
 
 run_model_once() {
+  local quiet="${1:-0}"
   LAST_REPLY=""
   case "$ACTIVE_PROVIDER" in
-    openrouter) stream_openrouter ;;
-    gemini)     stream_gemini ;;
+    openrouter) stream_openrouter "$quiet" ;;
+    gemini)     stream_gemini "$quiet" ;;
     *)
-      printf "${RED}API_ERROR: Unknown provider %s${RESET}\n" "$ACTIVE_PROVIDER"
+      printf "${RED}API_ERROR: Unknown provider %s${RESET}\n" "$ACTIVE_PROVIDER" >&2
       return 1
       ;;
   esac
@@ -546,7 +605,7 @@ run_turn_with_fallback() {
   printf "\r\033[K${MAGENTA}${BOLD}${ACTIVE_NAME}:${RESET}\n"
   (( HAS_GLOW )) && printf "${DIM}Streaming...${RESET}\r"
 
-  if run_model_once && [[ -n "$LAST_REPLY" ]]; then
+  if run_model_once 0 && [[ -n "$LAST_REPLY" ]]; then
     render_reply "$LAST_REPLY"
     return 0
   fi
@@ -569,13 +628,64 @@ run_turn_with_fallback() {
     printf "${MAGENTA}${BOLD}${ACTIVE_NAME}:${RESET}\n"
     (( HAS_GLOW )) && printf "${DIM}Streaming...${RESET}\r"
 
-    if run_model_once && [[ -n "$LAST_REPLY" ]]; then
+    if run_model_once 0 && [[ -n "$LAST_REPLY" ]]; then
       printf '%s\n' "$ACTIVE_ID" > "$LAST_PICK_FILE"
       render_reply "$LAST_REPLY"
       return 0
     fi
   done <<< "$MODELS"
 
+  return 1
+}
+
+run_oneshot_mode() {
+  local prompt_arg="$1"
+  local piped_data=""
+
+  if [[ ! -t 0 ]]; then
+    piped_data=$(cat)
+  fi
+
+  local full_prompt=""
+  if [[ -n "$piped_data" && -n "$prompt_arg" ]]; then
+    full_prompt="${prompt_arg}"$'\n\n```\n'"${piped_data}"$'\n```'
+  elif [[ -n "$piped_data" ]]; then
+    full_prompt="$piped_data"
+  else
+    full_prompt="$prompt_arg"
+  fi
+
+  [[ -z "$(trim_ws "$full_prompt")" ]] && return 1
+
+  local last_id=""
+  [[ -f "$LAST_PICK_FILE" ]] && last_id=$(trim_ws "$(<"$LAST_PICK_FILE")")
+  select_model_by_id "${last_id:-01}" || select_model_by_id "01"
+
+  if [[ -z "${!ACTIVE_ENV:-}" ]]; then
+    # Try to find any configured model
+    local found=0 id name provider model_id env_var desc
+    while IFS='|' read -r id name provider model_id env_var desc; do
+      [[ -z "$id" ]] && continue
+      if [[ -n "${!env_var:-}" ]]; then
+        ACTIVE_ID="$id"; ACTIVE_NAME="$name"; ACTIVE_PROVIDER="$provider"
+        ACTIVE_MODEL="$model_id"; ACTIVE_ENV="$env_var"; ACTIVE_DESC="$desc"
+        found=1
+        break
+      fi
+    done <<< "$MODELS"
+    if (( found == 0 )); then
+      echo "${RED}No API key configured. Run 'codebash auth login' first.${RESET}" >&2
+      return 1
+    fi
+  fi
+
+  HIST_ROLES=("user")
+  HIST_TEXTS=("$full_prompt")
+
+  if run_model_once 1 && [[ -n "$LAST_REPLY" ]]; then
+    printf '%s\n' "$LAST_REPLY"
+    return 0
+  fi
   return 1
 }
 
@@ -653,23 +763,34 @@ main() {
       esac
       ;;
     --help|-h)
-      echo "Usage: codebash [update | auth login [openrouter|gemini] | auth status | auth logout]"
+      echo "Usage: codebash [\"prompt\" | update | auth login [openrouter|gemini] | auth status | auth logout]"
       exit 0
       ;;
   esac
 
+  # Pipe or one-shot CLI mode
+  if [[ ! -t 0 || $# -gt 0 ]]; then
+    run_oneshot_mode "$*"
+    exit $?
+  fi
+
   show_banner
 
   while ! pick_model; do
-    read -r -p "Press Enter to retry model selection or Ctrl+C to exit... " _
+    read -r -p "Press Enter to retry model selection or 'q' to exit: " retry_ans
+    [[ "$(trim_ws "$retry_ans")" =~ ^[Qq]$ ]] && exit 0
   done
 
   echo "${GREEN}Connected to:${RESET} ${BOLD}${ACTIVE_NAME}${RESET} ${DIM}(${ACTIVE_MODEL})${RESET}"
   echo ""
 
   while true; do
-    read -e -r -p "${CYAN}${BOLD}[${ACTIVE_NAME}] > ${RESET}" user_input || break
-    [[ -z "${user_input// }" ]] && continue
+    local prompt=$'\001\033[36m\033[1m\002['"${ACTIVE_NAME}"$'] > \001\033[0m\002'
+    read -e -r -p "$prompt" user_input || break
+
+    user_input=$(trim_ws "$user_input")
+    [[ -z "$user_input" ]] && continue
+    history -s "$user_input"
 
     case "$user_input" in
       /quit|/exit|/q)
@@ -682,9 +803,19 @@ main() {
         echo "${YELLOW}Conversation memory cleared.${RESET}"
         continue
         ;;
+      /copy)
+        if [[ -z "$LAST_REPLY" ]]; then
+          echo "${YELLOW}Nothing to copy yet.${RESET}"
+        elif copy_to_clipboard "$LAST_REPLY"; then
+          echo "${GREEN}✓ Last reply copied to clipboard.${RESET}"
+        else
+          echo "${RED}Clipboard tool not found (install xclip, xsel, or wl-copy).${RESET}"
+        fi
+        continue
+        ;;
       /sys|/sys\ *)
         local sys_arg="${user_input#/sys}"
-        sys_arg="${sys_arg#"${sys_arg%%[![:space:]]*}"}"
+        sys_arg=$(trim_ws "$sys_arg")
         if [[ -z "$sys_arg" ]]; then
           echo "${DIM}System prompt:${RESET} ${SYSTEM_PROMPT:-<none>}"
         elif [[ "$sys_arg" == "clear" || "$sys_arg" == "off" ]]; then
@@ -704,7 +835,7 @@ main() {
         ;;
       /key|/key\ *)
         local key_arg="${user_input#/key}"
-        key_arg="${key_arg#"${key_arg%%[![:space:]]*}"}"
+        key_arg=$(trim_ws "$key_arg")
         handle_key_command "$key_arg"
         continue
         ;;
@@ -713,11 +844,17 @@ main() {
         ;;
       /attach|/attach\ *)
         local att_arg="${user_input#/attach}"
-        att_arg="${att_arg#"${att_arg%%[![:space:]]*}"}"
+        att_arg=$(trim_ws "$att_arg")
         local attached
         attached=$(attach_context_from_arg "$att_arg") || continue
+        local f_prompt=$'\001\033[36m\033[1m\002Question/instruction > \001\033[0m\002'
         local follow_q
-        read -e -r -p "${CYAN}${BOLD}Question/instruction > ${RESET}" follow_q || break
+        read -e -r -p "$f_prompt" follow_q || break
+        follow_q=$(trim_ws "$follow_q")
+        if [[ "$follow_q" == "/quit" || "$follow_q" == "/exit" || "$follow_q" == "/q" ]]; then
+          echo "${DIM}Session ended.${RESET}"
+          break
+        fi
         user_input="${attached}"$'\n\n'"${follow_q}"
         ;;
       /save)
@@ -728,19 +865,22 @@ main() {
 
     while [[ "$user_input" == *'\' ]]; do
       user_input="${user_input%'\'}"$'\n'
+      local cont_prompt=$'\001\033[2m\002... \001\033[0m\002'
       local cont_line
-      read -r -p "${DIM}... ${RESET}" cont_line || break
+      read -r -p "$cont_prompt" cont_line || break
       user_input+="$cont_line"
     done
 
     HIST_ROLES+=("user")
     HIST_TEXTS+=("$user_input")
+    trim_history
 
     printf "${DIM}Thinking...${RESET}\r"
 
     if run_turn_with_fallback && [[ -n "$LAST_REPLY" ]]; then
       HIST_ROLES+=("assistant")
       HIST_TEXTS+=("$LAST_REPLY")
+      trim_history
     else
       printf "\r\033[K"
       unset 'HIST_ROLES[${#HIST_ROLES[@]}-1]'
