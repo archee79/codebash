@@ -1,13 +1,13 @@
-# Codebash
+# codebash
 
 A fast, single-file Bash terminal AI multiplexer for **OpenRouter** and **Google Gemini**. Select models through an interactive `fzf` menu, switch providers mid-conversation without losing context, stream responses live, attach files or `git diff`s, and fail over automatically if a model errors or hits rate limits.
 
 ~~~text
-   ______          __     __               __  
-  / ____/___  ____/ /__  / /_  ____ ______/ /_ 
- / /   / __ \/ __  / _ \/ __ \/ __ `/ ___/ __ \
-/ /___/ /_/ / /_/ /  __/ /_/ / /_/ (__  ) / / /
-\____/\____/\__,_/\___/_.___/\__,_/____/_/ /_/ 
+                   __     __               __  
+  _________  ____/ /__  / /_  ____ ______/ /_ 
+ / ___/ __ \/ __  / _ \/ __ \/ __ `/ ___/ __ \
+/ /__/ /_/ / /_/ /  __/ /_/ / /_/ (__  ) / / /
+\___/\____/\__,_/\___/_.___/\__,_/____/_/ /_/ 
 ~~~
 
 ## Features
@@ -24,16 +24,16 @@ A fast, single-file Bash terminal AI multiplexer for **OpenRouter** and **Google
 ## Requirements
 
 - **Required:** `bash` (4+), `curl`, `jq`, `fzf`
-- **Optional:** `python3` (for OpenRouter local OAuth callback), `figlet` (ASCII header), `glow` (Markdown rendering)
+- **Optional:** `python3` (for OpenRouter local OAuth callback), `glow` (Markdown rendering)
 
 ## Installation
 
 ~~~bash
 git clone https://github.com/archee79/codebash.git
 cd codebash
-chmod +x codebash.sh
+chmod +x codebash
 mkdir -p ~/.local/bin
-ln -sf "$(pwd)/codebash.sh" ~/.local/bin/codebash
+ln -sf "$(pwd)/codebash" ~/.local/bin/codebash
 ~~~
 
 Ensure `~/.local/bin` is in your `$PATH`.
