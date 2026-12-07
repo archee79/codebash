@@ -264,7 +264,7 @@ read_multiline_block() {
   local line=""
   echo "${DIM}Paste or type your snippet. Enter '.' or '/end' on a new line to send, or '/cancel' to abort.${RESET}"
   while IFS= read -r line; do
-    if [[ "$line" == "." \vert{}\vert{} "$line" == "/end" ]]; then
+    if [[ "$line" == "." || "$line" == "/end" ]]; then
       break
     fi
     if [[ "$line" == "/cancel" ]]; then
@@ -285,7 +285,7 @@ read_multiline_block() {
 
 attach_context_from_arg() {
   local arg="$1"
-  if [[ "$arg" == "diff" \vert{}\vert{} "$arg" == "--diff" ]]; then
+  if [[ "$arg" == "diff" || "$arg" == "--diff" ]]; then
     if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       echo "${RED}Not inside a git repository.${RESET}"
       return 1
@@ -300,7 +300,7 @@ attach_context_from_arg() {
     return 0
   fi
 
-  if [[ -z "$arg" \vert{}\vert{} ! -f "$arg" ]]; then
+  if [[ -z "$arg" || ! -f "$arg" ]]; then
     echo "${YELLOW}Usage:${RESET} /attach <path/to/file | diff>"
     return 1
   fi
